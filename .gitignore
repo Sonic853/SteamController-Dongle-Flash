@@ -1,0 +1,11 @@
+/target/
+/dist/
+/backups/
+/sessions/
+*.exe
+*.dll
+*.bin
+*.bin.partial
+*.jsonl
+/session.json
+/session.json.tmp

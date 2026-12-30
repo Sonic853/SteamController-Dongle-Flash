@@ -1,0 +1,25 @@
+[package]
+name = "steamcontroller-dongle-flash"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Restore SteamController 2015 dongles from SteamVR Watchman firmware"
+license = "MIT"
+repository = "https://github.com/Sonic853/SteamController-Dongle-Flash"
+readme = "README.md"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+ctrlc = "3.4"
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

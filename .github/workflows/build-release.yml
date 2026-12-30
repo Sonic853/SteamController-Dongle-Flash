@@ -12,9 +12,14 @@ permissions:
 
 jobs:
   build:
-    name: Test and build Windows x64
-    runs-on: windows-latest
+    name: Cross-build and test Windows x64 on Ubuntu
+    runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-win32
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER: wine
+      WINEDEBUG: "-all"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,50 +30,55 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-          targets: x86_64-pc-windows-msvc
+          targets: x86_64-pc-windows-gnu
           components: rustfmt, clippy
+
+      - name: Install MinGW-w64 and Wine
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64-win32 wine wine64
 
       - name: Check release tag
         if: startsWith(github.ref, 'refs/tags/')
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read Cargo metadata.' }
-          $package = @($metadata.packages | Where-Object name -eq 'steamcontroller-dongle-flash')
-          if ($package.Count -ne 1 -or $env:GITHUB_REF_NAME -cne "v$($package[0].version)") {
-            throw 'Release tag must equal v<Cargo package version>.'
-          }
+          version=$(cargo metadata --no-deps --format-version 1 --locked |
+            jq -er '.packages[] | select(.name == "steamcontroller-dongle-flash") | .version')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo 'Release tag must equal v<Cargo package version>.' >&2
+            exit 1
+          fi
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run offline tests
-        run: cargo test --release --locked --target x86_64-pc-windows-msvc
+      - name: Run offline Windows tests under Wine
+        run: cargo test --release --locked --target x86_64-pc-windows-gnu
 
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+        run: cargo clippy --locked --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 
       - name: Build executable
-        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked --target x86_64-pc-windows-gnu
 
       - name: Package and smoke-test
-        shell: pwsh
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/steamcontroller-dongle-flash.exe dist/SteamController-Dongle-Flash.exe
-          Copy-Item LICENSE dist/LICENSE
-          & ./dist/SteamController-Dongle-Flash.exe --version
-          if ($LASTEXITCODE -ne 0) { throw 'Version smoke test failed.' }
-          & ./dist/SteamController-Dongle-Flash.exe --help
-          if ($LASTEXITCODE -ne 0) { throw 'Help smoke test failed.' }
-          $hash = (Get-FileHash dist/SteamController-Dongle-Flash.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          [IO.File]::WriteAllText(
-            (Join-Path $pwd 'dist/SHA256SUMS.txt'),
-            "$hash  SteamController-Dongle-Flash.exe`n",
-            [Text.Encoding]::ASCII
-          )
+          mkdir dist
+          cp target/x86_64-pc-windows-gnu/release/steamcontroller-dongle-flash.exe dist/SteamController-Dongle-Flash.exe
+          cp LICENSE dist/
+          cd dist
+          file SteamController-Dongle-Flash.exe | grep -E 'PE32\+.*x86-64'
+          x86_64-w64-mingw32-objdump -p SteamController-Dongle-Flash.exe |
+            awk '/DLL Name:/ { print $3 }' | tee "$RUNNER_TEMP/dll-imports.txt"
+          test -s "$RUNNER_TEMP/dll-imports.txt"
+          if grep -Ei '^(libgcc_s_|libstdc\+\+|libwinpthread|hidapi|python|vcruntime|msvcp).*\.dll$' "$RUNNER_TEMP/dll-imports.txt"; then
+            echo 'Executable imports a runtime DLL that is not shipped with Windows.' >&2
+            exit 1
+          fi
+          wine ./SteamController-Dongle-Flash.exe --version
+          wine ./SteamController-Dongle-Flash.exe --help
+          sha256sum SteamController-Dongle-Flash.exe > SHA256SUMS.txt
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
